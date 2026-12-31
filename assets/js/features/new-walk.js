@@ -17,13 +17,14 @@ function showAskSteps(){
 }
 // ---- A new walk in four questions: where, when, how long, what do you like. The same form stands on Create and on an empty Route. ----
 const ASK_LONG=[['2','2 hours'],['4','4 hours'],['day','Whole day'],['days','A few days']];
-let startOwn=false;
+let startOwn=false,askFrom=''; // askFrom: the page the form was opened from, for the way back
 function readAsk(){try{return JSON.parse(localStorage.getItem('lw-new-walk')||'{}')||{}}catch(e){return {}}}
+// "Near me" is about this one walk: the town that was chosen stays under it and comes back when the place is old.
 // What is not chosen yet: today while there is time left for a walk, tomorrow at ten in the evening.
 function walkAsk(){
- const a=readAsk(),today=dayKey(),late=new Date().getHours()>=17,when=a.when==='date'&&!(a.date>=today)?'':a.when||'',chosen=when||(late?'tomorrow':'today'),date=chosen==='date'?a.date:chosen==='tomorrow'?addDays(today,1):today;
+ const a=readAsk(),today=dayKey(),near=a.near&&!(String(a.where||'').trim()&&nearOld(a.near))?a.near:null,late=new Date().getHours()>=17,when=a.when==='date'&&!(a.date>=today)?'':a.when||'',chosen=when||(late?'tomorrow':'today'),date=chosen==='date'?a.date:chosen==='tomorrow'?addDays(today,1):today;
  const now=new Date(),half=Math.ceil((now.getHours()*60+now.getMinutes()+10)/30)*30,soon=half<9*60?'10:00':half>=24*60?'23:30':String(Math.floor(half/60)).padStart(2,'0')+':'+String(half%60).padStart(2,'0');
- return {where:String(a.where||''),near:a.near||null,when:chosen,date,long:a.long||'4',days:Math.min(7,Math.max(2,Number(a.days)||2)),start:clock(a.start)||(date===today?soon:'10:00')};
+ return {where:near?'':String(a.where||''),near,when:chosen,date,long:a.long||'4',days:Math.min(7,Math.max(2,Number(a.days)||2)),start:clock(a.start)||(date===today?soon:'10:00')};
 }
 function askEnd(a){const at=Number(a.start.slice(0,2))*60+Number(a.start.slice(3)),end=a.long==='day'||a.long==='days'?Math.max(18*60,Math.min(22*60,at+4*60)):at+Number(a.long)*60;return String(Math.floor(end/60)%24).padStart(2,'0')+':'+String(end%60).padStart(2,'0')}
 const askTimes=a=>a.long==='days'?dayWords(a.date,true)+' to '+dayWords(addDays(a.date,a.days-1),true)+', '+a.start+' to about '+askEnd(a)+' each day.':dayWords(a.date,true)+', '+a.start+' to about '+askEnd(a)+'.';
@@ -37,7 +38,7 @@ let askFinding=false,askFound='',askInstead=false;
 function findAsk(found,instead=false){
  askFound=found;askInstead=instead;if(askFinding)return;const none=()=>{askFinding=false;if(!String(readAsk().where||'').trim())setAsk({near:null});plannerMessage('The phone did not give its place. Write the city in “Where?”.')};
  if(!navigator.geolocation)return none();askFinding=true;plannerMessage('Looking for you…');
- navigator.geolocation.getCurrentPosition(p=>{askFinding=false;if(!askInstead&&String(readAsk().where||'').trim())return plannerMessage('');setAsk({where:'',near:{lat:p.coords.latitude.toFixed(3),lon:p.coords.longitude.toFixed(3),at:Date.now()}});plannerMessage(askFound)},none,{timeout:12000,maximumAge:120000});
+ navigator.geolocation.getCurrentPosition(p=>{askFinding=false;if(!askInstead&&String(readAsk().where||'').trim())return plannerMessage('');setAsk({near:{lat:p.coords.latitude.toFixed(3),lon:p.coords.longitude.toFixed(3),at:Date.now()}});plannerMessage(askFound)},none,{timeout:12000,maximumAge:120000});
 }
 function setAsk(change){localStorage.setItem('lw-new-walk',JSON.stringify({...readAsk(),...change}));showAsk()}
 function showAsk(){
@@ -57,17 +58,18 @@ function walkName(){
  return [Object.hasOwn(shortNames(),title)?shortNames()[title]:'',first(city),title,first(title)].map(t=>t.replace(/\s+walks?$/i,'')).find(t=>t&&t.length<=20&&!/^(my route|new|my|shared)$/i.test(t))||'';
 }
 // "Any" gives way to the place once, when the top is first seen.
-const SCREEN_NAMES={route:'New walk',library:'My walks',create:'New walk',ideas:'My ideas',family:'My family'};
+const SCREEN_NAMES={home:'Home',town:'Explore',route:'New walk',library:'My walks',create:'New walk',ideas:'My ideas',family:'My family'};
 const screenNow=()=>document.querySelector('.lw-screen.active')?.id.slice(7)||'route';
 // Every page has a way back: from the plan and a new walk to the list, from the others to where they were opened.
-const wayBack=()=>['ideas','family'].includes(screenNow())&&localStorage.getItem('lw-screen')!=='library'&&stops.length?'route':'library';
+const formOnRoute=()=>screenNow()==='route'&&document.body.classList.contains('no-walk');
+const wayBack=()=>screenNow()==='town'?'home':formOnRoute()||screenNow()==='create'&&askFrom?askFrom||'home':['ideas','family'].includes(screenNow())&&localStorage.getItem('lw-screen')!=='library'&&stops.length?'route':'library';
 function goBack(){window.lwShowScreen(wayBack())}
 function showHead(){
  const head=document.getElementById('headTitle'),date=routeMeta().date,open=stops.length>0,day=dayInfo(),at=clock(day?.startTime||routeMeta().startTime),when=day?.date||date;
  // The walk has its name on its own screens; everywhere else it is the name of the page, and in the open menu of who is signed in.
  const here=screenNow();
  head.children[0].textContent=open&&here==='route'&&!document.body.classList.contains('no-walk')?walkName()||String(routeMeta().title||'').trim()||'My walk':document.body.classList.contains('menu-open')&&window.lwMyName||SCREEN_NAMES[here]||'Menu';
- document.getElementById('toWalks').textContent=wayBack()==='route'?walkOn()?'‹ The walk':'‹ This walk':'‹ My walks';
+ document.getElementById('toWalks').textContent={home:'‹ Home',town:'‹ '+(townBare(destination()?.name)||'Back')}[wayBack()]||(wayBack()==='route'?walkOn()?'‹ The walk':'‹ This walk':'‹ My walks');
  head.children[1].textContent=[day?'Day '+day.n:'',when?day?dayWords(when).replace(/^(Today|Tomorrow|Yesterday)$/,x=>x.toLowerCase()):dayWords(when):'',at?(when||day?'from ':'From ')+at:''].filter(Boolean).join(', ');
  document.getElementById('menuStops').textContent=open?stops.length+(stops.length===1?' stop':' stops'):'Not planned yet';
  placeHead();queueMicrotask(dressMan);
@@ -230,6 +232,39 @@ async function findNearRoute(query){
   try{const r=await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&bounded=1&viewbox='+[w,n,e,b].join()+'&q='+encodeURIComponent(query));if(r.ok){const c=(await r.json())[0];if(c)return {lat:Number(c.lat),lon:Number(c.lon)};}}catch(e){}
  }
  return findOnMap(query);
+}
+// A place added by hand is looked for around the walk, or in the chosen town, and only then anywhere. More than one answer, or one from
+// elsewhere, is for the person to choose: a name alone fits places on every continent.
+async function placeAnchor(){
+ const at=dayStops()[0]||stops[0];if(at)return {lat:Number(at.lat),lon:Number(at.lon),name:'the walk'};
+ const {near}=walkAsk();if(near)return {lat:Number(near.lat),lon:Number(near.lon),name:'you'};
+ const t=destination();if(!t)return null;const full=await withPoint(t).catch(()=>t);return Number.isFinite(full.lat)?{...full,name:townBare(t.name),town:t.name}:null;
+}
+// Without a walk and a town the search stays in one country: the one that was chosen, else the one of the phone.
+const askLand=()=>readAsk().land??phoneLand(),landName=code=>{try{return new Intl.DisplayNames('en',{type:'region'}).of(code)}catch(e){return code}},landWords=code=>(['GB','US','NL','AE','PH','BS','GM','MV','DO'].includes(code)?'the ':'')+landName(code);
+function showLand(){
+ const box=document.getElementById('addLandBox'),field=document.getElementById('addLand');box.hidden=!!(dayStops()[0]||stops[0]||walkAsk().near||destination());if(box.hidden)return;
+ if(!field.options.length)field.append(new Option('Any country',''),...Object.keys(MONEY).map(c=>[landName(c),c]).filter(([name,c])=>name!==c).sort((a,b)=>a[0].localeCompare(b[0])).map(([name,c])=>new Option(name,c)));
+ field.value=askLand();if(readAsk().land===undefined)void mayLocate().then(may=>{if(may==='granted')void landHere(false)});
+}
+// The country where the phone is: after a tap, or by itself when the phone was allowed to tell before and no country was chosen.
+async function landHere(tapped){
+ const field=document.getElementById('addLand'),said=document.getElementById('addSaid'),button=document.getElementById('addLandHere');if(tapped)said.textContent='';button.disabled=true;
+ try{const code=await landAt(roughly(await locate()));if(code&&[...field.options].some(o=>o.value===code)&&(tapped||readAsk().land===undefined)){field.value=code;setAsk({land:code});document.getElementById('addFound').replaceChildren()}else if(tapped)said.textContent='The map does not answer now. Choose the country in the list.'}
+ catch(e){if(tapped)said.textContent=e?.code===1?'This phone does not share its place with the app. Choose the country in the list.':'The phone could not find where it is. Choose the country in the list.'}
+ finally{button.disabled=false}
+}
+async function placeChoices(query){
+ const anchor=await placeAnchor(),land=anchor?'':askLand(),q=encodeURIComponent(query);let answered=false;
+ const ask=async (box,code='')=>{
+  let list=[];
+  if(!code)try{list=((await mapAnswer('https://photon.komoot.io/api/?limit=8&lang=en'+(box?'&bbox='+[box.w,box.s,box.e,box.n].join():'')+'&q='+q)).features||[]).map(f=>({name:f.properties?.name||query,about:[...new Set([f.properties?.city||f.properties?.county||f.properties?.state,f.properties?.country].filter(Boolean).map(plain))].join(', '),lat:Number(f.geometry?.coordinates?.[1]),lon:Number(f.geometry?.coordinates?.[0]),feature:f}));answered=true}catch(e){}
+  if(!list.length)try{list=(await mapAnswer('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=30&addressdetails=1&accept-language=en'+(box?'&bounded=1&viewbox='+[box.w,box.n,box.e,box.s].join():'')+(code?'&countrycodes='+code.toLowerCase():'')+'&q='+q)).sort((a,b)=>(b.importance||0)-(a.importance||0)).map(x=>({name:x.name||query,about:[...new Set([x.address?.city||x.address?.town||x.address?.village||x.address?.county||x.address?.state,x.address?.country].filter(Boolean).map(plain))].join(', '),lat:Number(x.lat),lon:Number(x.lon)}));answered=true}catch(e){}
+  return list.filter((p,i)=>Number.isFinite(p.lat)&&Number.isFinite(p.lon)&&list.findIndex(x=>x===p||samePlaceName(x.name,p.name,1)&&metres(x,p)<400)===i).slice(0,6).map(p=>({...p,away:anchor?metres(anchor,p):null}));
+ };
+ const here=anchor?await ask(boxAround(anchor,.3)):land?await ask(null,land):[],list=here.length?here:(await ask(null)).sort((a,b)=>anchor?a.away-b.away:0);
+ if(!list.length&&!answered)throw Error('no answer');
+ return {anchor,land,around:!!here.length,list};
 }
 function clearIdeaPick(){localStorage.removeItem('lw-idea-pick');showIdeaPick()}
 async function offerWalks(walks){

@@ -109,6 +109,7 @@ function authUI(){
 }
 // Without an account the app opens as it is; what belongs to an account says so.
 function showGuest(){
+ window.lwHomeChanged?.();
  const guest=!user&&!offline;document.body.classList.toggle('guest',guest);
  if(guest)el('authStatus').textContent='No account yet. Your plan is kept on this phone.';else if(user&&LW_CONFIG.trial)el('authStatus').textContent='Signed in: '+crewName('')+(offline?'. No connection.':'');
  el('googleSignIn').textContent='Sign in';el('googleSignIn').onclick=()=>{lwToggleAccountMenu(false);void window.lwSignIn()};
@@ -130,24 +131,31 @@ async function loadFamily(){
 }
 // The planner asks in a window of its own, so the plan stays where it is.
 window.lwSignIn=async()=>{if(LW_CONFIG.guests)return askSignIn();return window.lwGoogle()};
+// It leaves the page, so where the person was is kept for the way back. The answer is what went wrong, or nothing.
 window.lwGoogle=async()=>{
  const button=el('loginGoogle');
  try{
+  // A project where Google is not set up answers with a page of code; it is asked first. The live project has it.
+  if(LW_CONFIG.trial){
+   let on=null;try{const r=await fetch(SUPABASE_URL+'/auth/v1/settings',{headers:{apikey:SUPABASE_ANON_KEY},signal:AbortSignal.timeout(8000)});if(r.ok)on=(await r.json()).external?.google===true}catch(e){}
+   if(on===null)return 'No connection. Try again.';if(!on)return 'Google is not switched on for this trial yet. Use a name and a password for now.';
+  }
   loginStatus('Connecting to Google…');
   if(button)button.disabled=true;
-  const redirectTo='https://yuraka1.github.io/london-walks/';
+  const redirectTo=LW_CONFIG.page;
   const {data,error}=await db.auth.signInWithOAuth({
    provider:'google',
    options:{redirectTo,skipBrowserRedirect:true,queryParams:{prompt:'select_account'}}
   });
   if(error)throw error;
   if(!data?.url)throw new Error('Google sign-in URL was not returned by Supabase.');
-  loginStatus('Opening Google sign-in…');
+  loginStatus('Opening Google sign-in…');keepWayBack();
   window.location.assign(data.url);
  }catch(error){
   console.error('Google sign-in failed:',error);
   loginStatus('Sign-in failed: '+(error?.message||String(error)));
   if(button)button.disabled=false;
+  return 'Signing in with Google did not work. Try again.';
  }
 };
 // Only the trial: a made-up name and a password. Resolves when the app knows who it is.
@@ -202,9 +210,12 @@ function walkPlace(r){
  const when=day.date?(many?dayWords(day.date).replace(/^(Today|Tomorrow|Yesterday)$/,x=>x.toLowerCase()):dayWords(day.date))+(day.startTime&&!past?', from '+day.startTime:''):'No date yet',words=[many&&dated&&!past?at>0||day.date===today?'Day '+(at+1)+' of '+list.length:list.length+' days':'',when].filter(Boolean);
  return {rank:on?0:past?4:!dated?3:day.date===today?1:2,key:day.date+' '+(day.startTime||'99'),n:many?at+1:0,again:half||many&&at>0&&!past,text:(on?'The walk is on. ':'')+words.join(', ')+(half&&count?'. '+count.done+' of '+count.all+' stops done':'')};
 }
+const walkRows=()=>{const all=familyRoutes.map(r=>({r,p:walkPlace(r)}));if(!cloudRouteId&&stops.length)all.push({r:{id:'',title:openName()==='This route'?walkName2():openName()},p:walkPlace({id:''}),fresh:true});
+ all.sort((a,b)=>a.p.rank-b.p.rank||(a.p.rank===4?b.p.key.localeCompare(a.p.key):a.p.rank===3?+!!b.fresh-+!!a.fresh:a.p.key.localeCompare(b.p.key)));return all};
+// The same walks for the first screen and the towns, with the trips with friends.
+window.lwWalkList=()=>[...walkRows().map(({r,p})=>{const open=(r.id||null)===(cloudRouteId||null);return {id:r.id,title:(r.title==='New walk'?'':r.title)||(open&&savedMeta().city?'A walk in '+townBare(savedMeta().city):'New walk'),city:String((open?savedMeta().city:r.city)||''),rank:p.rank,text:p.text,point:open?stops.find(s=>Number.isFinite(Number(s.lat))):null,open:()=>void openWalk(r)}}),...trips.filter(t=>t.mine==='in'&&t.city&&!(t.to<dayKey())).map(t=>({id:t.id,title:t.title||'A trip',city:t.city,rank:t.from<=dayKey()?1:2,text:'A trip with friends',open:()=>{openTrip=t.id;window.lwShowScreen('library')}}))].sort((a,b)=>a.rank-b.rank);
 function drawWalks(){
- const cards=el('familyRouteCards');cards.innerHTML='';const all=familyRoutes.map(r=>({r,p:walkPlace(r)}));if(!cloudRouteId&&stops.length)all.push({r:{id:'',title:openName()==='This route'?walkName2():openName()},p:walkPlace({id:''}),fresh:true});
- all.sort((a,b)=>a.p.rank-b.p.rank||(a.p.rank===4?b.p.key.localeCompare(a.p.key):a.p.rank===3?+!!b.fresh-+!!a.fresh:a.p.key.localeCompare(b.p.key)));
+ const cards=el('familyRouteCards');cards.innerHTML='';const all=walkRows();window.lwHomeChanged?.();
  if(!all.length){const none=document.createElement('div');none.className='note';none.textContent='No walks yet. Start with “New walk”.';cards.append(none);return}
  let past=null;
  all.forEach(({r,p,fresh})=>{
@@ -226,7 +237,7 @@ async function openWalk(r,go){
 function comeBack(){
  let go=null;try{go=JSON.parse(localStorage.getItem('lw-go')||'null')}catch(e){}localStorage.removeItem('lw-go');
  if(go&&go.id===cloudRouteId&&Date.now()-go.at<MIN&&stops.length){if(go.n&&hasDays())showDay(go.n);startWalk();return}
- if(localStorage.getItem('lw-screen')==='library'&&familyId&&!onWalkScreen()&&!document.body.classList.contains('simple')&&!document.body.classList.contains('shared'))window.lwShowScreen('library');
+ if(localStorage.getItem('lw-screen')==='library'&&!startsHome()&&familyId&&!onWalkScreen()&&!document.body.classList.contains('simple')&&!document.body.classList.contains('shared'))window.lwShowScreen('library');
 }
 async function refreshCloud(note=''){
  if(!familyId){status('Your family was not found. Sign out and sign in again.');return}
@@ -1906,7 +1917,7 @@ async function applySession(session){
    loginStatus('Signed in. Loading the app…');
    window.lwActivateApp();void window.lwKeepCurrency();void window.lwKeepLanguage();
    await loadFamily();
-   comeBack();
+   comeBack();goWayBack();
    // Google took the page away in the middle of a save: it goes on by itself.
    {const at=Number(localStorage.getItem('lw-save-after'));localStorage.removeItem('lw-save-after');if(at&&Date.now()-at<30*MIN&&stops.length&&!cloudRouteId)void saveFirst()}
    loginStatus('Signed in.');void loadFlags(true);
